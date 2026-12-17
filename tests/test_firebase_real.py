@@ -165,3 +165,127 @@ def test_parse_sweep_result_takes_last_line():
     assert fr._parse_sweep_result(out) == {"users": 4, "matched": 0}
     assert fr._parse_sweep_result("nothing") is None
     assert fr._parse_sweep_result("SWEEP_RESULT not-json") is None
+
+
+# ---------------------------------------------------------------------- verify one run account's email
+
+RUN = "20261217-082017-46e1ed"
+OWN = f"cac-{RUN}-ios-1@example.test"
+
+
+def test_verify_target_is_only_an_account_of_this_run():
+    assert fr.check_verify_target(f"  {OWN.upper()} ", RUN) == OWN
+    for bad in ["cac-20261217-000000-aaaaaa-ios-1@example.test",   # another run
+                f"cac-{RUN}-ios-1@example.com",                       # another domain
+                f"cac-{RUN}-ios-1@example.test.evil.com",
+                f"cac-{RUN}-a b@example.test", f"cac-{RUN}-x;rm@example.test",
+                "owner@example.test", "", f"cac-{RUN}-ios-1"]:
+        with pytest.raises(fr.VerifyRefused):
+            fr.check_verify_target(bad, RUN)
+
+
+def _verify_cfg(tmp_path: Path, script: str) -> dict:
+    sa = tmp_path / "sa.json"
+    sa.write_text(json.dumps({"type": "service_account", "project_id": "my-app-dev", "client_email": "bot@my-app-dev.iam.gserviceaccount.com"}))
+    return {"allowed_project_ids": ["my-app-dev"], "cleanup": {"credentials": str(sa)}, "verify_email": {"command": script}}
+
+
+def _verify(tmp_path, cfg, email=OWN, project="my-app-dev"):
+    co = tmp_path / "co"; co.mkdir(exist_ok=True)
+    return fr.verify_email(cfg, checkout=co, run_id=RUN, project_id=project, email=email, log_file=tmp_path / "verify.log")
+
+
+def test_verify_email_runs_the_repo_command_with_the_key(tmp_path):
+    ok = ('test -n "$GOOGLE_APPLICATION_CREDENTIALS" && echo "args={email} {project_id} {account_prefix}" && '
+          'echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"project\\": \\"my-app-dev\\", \\"changed\\": true}"')
+    res = _verify(tmp_path, _verify_cfg(tmp_path, ok))
+    assert res["ok"] and res["changed"] is True and res["error"] is None
+    assert f"args={OWN} my-app-dev cac-{RUN}-" in (tmp_path / "verify.log").read_text()
+
+
+@pytest.mark.parametrize("kw,script,needle", [
+    (dict(email="someone@example.test"), "touch RAN", "only accounts of this run"),
+    (dict(project="my-app-test"), "touch RAN", "not in backend.allowed_project_ids"),
+    (dict(), "", "not configured"),
+])
+def test_verify_email_refuses_before_running_anything(tmp_path, kw, script, needle):
+    res = _verify(tmp_path, _verify_cfg(tmp_path, script), **kw)
+    assert not res["ok"] and res["refused"] and needle in res["error"] and "exit_code" not in res
+    assert not (tmp_path / "co" / "RAN").exists()
+
+
+@pytest.mark.parametrize("script,needle", [
+    ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"changed\\": null, \\"error\\": \\"no user\\"}"; exit 1', "no user"),
+    ("exit 0", "no VERIFY_RESULT line"),
+    ('echo "VERIFY_RESULT {\\"email\\": \\"other@example.test\\", \\"changed\\": true}"', "another account"),
+    ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"changed\\": true}"', "reported project None"),
+    ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"project\\": \\"prod\\", \\"changed\\": true}"', "reported project 'prod'"),
+])
+def test_verify_email_failures_are_reported(tmp_path, script, needle):
+    res = _verify(tmp_path, _verify_cfg(tmp_path, script))
+    assert not res["ok"] and not res["refused"] and needle in res["error"]
+
+
+def test_ccbackend_verifies_through_the_run_snapshot(tmp_path, monkeypatch):
+    from codeandconfirm import backend_cli
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    r = Run(RUN, create=True, repo_root=tmp_path)
+    r.checkout_dir.mkdir()
+    ok = 'echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"project\\": \\"my-app-dev\\", \\"changed\\": false}"'
+    (r.dir / "config.snapshot.json").write_text(json.dumps({"data": {"backend": _verify_cfg(tmp_path, ok)}, "sources": []}))
+    (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-real", "detail": {"project_id": "my-app-dev"}}}))
+    monkeypatch.setenv("CAC_RUN_ID", RUN)
+    assert backend_cli.main(["verify-email", OWN]) == 0
+    assert backend_cli.main(["verify-email", "owner@example.test"]) == 2
+    log = [json.loads(line) for line in (r.artifacts_dir / "verify-email.jsonl").read_text().splitlines()]
+    assert [x["ok"] for x in log] == [True, False]
+    (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-emulator"}}))
+    assert backend_cli.main(["verify-email", OWN]) == 2
+    log = [json.loads(line) for line in (r.artifacts_dir / "verify-email.jsonl").read_text().splitlines()]
+    assert len(log) == 3 and log[2]["refused"] and "not firebase-real" in log[2]["error"]   # a refusal is audited too
+
+
+def test_ccbackend_exit_1_when_the_command_cannot_start(tmp_path, monkeypatch):
+    from codeandconfirm import backend_cli
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    r = Run(RUN, create=True, repo_root=tmp_path)
+    r.checkout_dir.mkdir()
+    (r.dir / "config.snapshot.json").write_text(json.dumps({"data": {"backend": _verify_cfg(tmp_path, "true")}, "sources": []}))
+    (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-real", "detail": {"project_id": "my-app-dev"}}}))
+    monkeypatch.setenv("CAC_RUN_ID", RUN)
+    def boom(*a, **k):
+        raise OSError("no shell")
+    monkeypatch.setattr(fr, "run", boom)
+    assert backend_cli.main(["verify-email", OWN]) == 1          # a failure, not a refusal
+
+
+def test_worker_wrappers_find_their_own_package_without_pythonpath(tmp_path, monkeypatch):
+    import subprocess
+    from codeandconfirm.coordinator import Coordinator
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    c = Coordinator.__new__(Coordinator)
+    c.run = Run(RUN, create=True, repo_root=tmp_path)
+    b = c._bin_dir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}        # no PYTHONPATH, no CAC_RUN_ID
+    out = subprocess.run([str(b / "ccbackend"), "verify-email", OWN], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 2 and "CAC_RUN_ID is not set" in out.stderr, out.stderr
+    out = subprocess.run([str(b / "ccdevice"), "--help"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+
+
+def test_worker_wrapper_quotes_a_non_ascii_path_for_bash(tmp_path, monkeypatch):
+    import subprocess
+    from codeandconfirm import coordinator as co
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    src = tmp_path / "José's src"
+    monkeypatch.setattr(co, "__file__", str(src / "codeandconfirm" / "coordinator.py"))
+    c = co.Coordinator.__new__(co.Coordinator)
+    c.run = Run(RUN, create=True, repo_root=tmp_path)
+    w = c._bin_dir() / "ccbackend"
+    export = w.read_text().splitlines()[1]                       # the wrapper's own `export PYTHONPATH=...` line
+    out = subprocess.run(["bash", "-c", f'{export}\nprintf %s "$PYTHONPATH"'], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+    assert out.stdout == str(src)

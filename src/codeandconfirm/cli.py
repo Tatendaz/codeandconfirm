@@ -107,6 +107,8 @@ def cmd_doctor(ns) -> int:
         row("backend.cleanup.credentials", cp is not None, f"{cp} (service account of {allowed[0]})" if cp else (why or "unset"))
         row("backend.cleanup.command", bool(cfg.get("backend.cleanup.command")), "set" if cfg.get("backend.cleanup.command") else "unset: accounts would never be reclaimed")
         row("node", bool(which("node")), which("node") or "install Node.js (the cleanup sweep runs the repo's Admin SDK script)")
+        row("backend.verify_email.command", True, "set: a worker may mark its own run accounts as email-verified (ccbackend verify-email)"
+            if cfg.get("backend.verify_email.command") else "unset (optional): flows that need a verified email stay untested")
         from .firebase_real import list_needs_cleanup
         pending = list_needs_cleanup()
         row("backend.needs-cleanup", not pending, f"{len(pending)} run(s) still need cleanup: {[m.get('run_id') for m in pending]}" if pending else "none pending")
