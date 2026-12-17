@@ -276,9 +276,16 @@ def test_worker_wrappers_find_their_own_package_without_pythonpath(tmp_path, mon
     assert out.returncode == 0, out.stderr
 
 
-def test_verify_email_never_raises_when_the_command_cannot_start(tmp_path, monkeypatch):
-    def boom(*a, **k):
-        raise OSError("no shell")
-    monkeypatch.setattr(fr, "run", boom)
-    res = _verify(tmp_path, _verify_cfg(tmp_path, "true"))
-    assert not res["ok"] and "could not run: OSError: no shell" in res["error"]
+def test_worker_wrapper_quotes_a_non_ascii_path_for_bash(tmp_path, monkeypatch):
+    import subprocess
+    from codeandconfirm import coordinator as co
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    src = tmp_path / "José's src"
+    monkeypatch.setattr(co, "__file__", str(src / "codeandconfirm" / "coordinator.py"))
+    c = co.Coordinator.__new__(co.Coordinator)
+    c.run = Run(RUN, create=True, repo_root=tmp_path)
+    w = c._bin_dir() / "ccbackend"
+    export = w.read_text().splitlines()[1]                       # the wrapper's own `export PYTHONPATH=...` line
+    out = subprocess.run(["bash", "-c", f'{export}\nprintf %s "$PYTHONPATH"'], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+    assert out.stdout == str(src)

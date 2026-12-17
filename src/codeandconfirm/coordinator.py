@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -783,11 +784,13 @@ class Coordinator:
         b.mkdir(exist_ok=True)
         # Each wrapper names the package's own source dir: a worker's environment may drop PYTHONPATH, and the
         # interpreter's installed copy may be another checkout (run 20261217-215130: "No module named ...backend_cli").
-        src = json.dumps(str(Path(__file__).resolve().parents[1]))
+        # shlex.quote, not json.dumps: bash does not decode JSON's \uXXXX escapes, so a non-ASCII path would break.
+        src = shlex.quote(str(Path(__file__).resolve().parents[1]))
+        py = shlex.quote(sys.executable)
         for name, module in (("ccdevice", "codeandconfirm.device.cli"), ("ccbackend", "codeandconfirm.backend_cli")):
             wrapper = b / name
             wrapper.write_text(f"#!/bin/bash\nexport PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}\n"
-                               f"exec {json.dumps(sys.executable)} -m {module} \"$@\"\n")
+                               f"exec {py} -m {module} \"$@\"\n")
             wrapper.chmod(0o755)
         return b
 
