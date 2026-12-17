@@ -210,7 +210,7 @@ def test_verify_email_runs_the_repo_command_with_the_key(tmp_path):
 ])
 def test_verify_email_refuses_before_running_anything(tmp_path, kw, script, needle):
     res = _verify(tmp_path, _verify_cfg(tmp_path, script), **kw)
-    assert not res["ok"] and needle in res["error"] and "exit_code" not in res
+    assert not res["ok"] and res["refused"] and needle in res["error"] and "exit_code" not in res
     assert not (tmp_path / "co" / "RAN").exists()
 
 
@@ -223,7 +223,7 @@ def test_verify_email_refuses_before_running_anything(tmp_path, kw, script, need
 ])
 def test_verify_email_failures_are_reported(tmp_path, script, needle):
     res = _verify(tmp_path, _verify_cfg(tmp_path, script))
-    assert not res["ok"] and needle in res["error"]
+    assert not res["ok"] and not res["refused"] and needle in res["error"]
 
 
 def test_ccbackend_verifies_through_the_run_snapshot(tmp_path, monkeypatch):
@@ -242,6 +242,38 @@ def test_ccbackend_verifies_through_the_run_snapshot(tmp_path, monkeypatch):
     assert [x["ok"] for x in log] == [True, False]
     (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-emulator"}}))
     assert backend_cli.main(["verify-email", OWN]) == 2
+    log = [json.loads(line) for line in (r.artifacts_dir / "verify-email.jsonl").read_text().splitlines()]
+    assert len(log) == 3 and log[2]["refused"] and "not firebase-real" in log[2]["error"]   # a refusal is audited too
+
+
+def test_ccbackend_exit_1_when_the_command_cannot_start(tmp_path, monkeypatch):
+    from codeandconfirm import backend_cli
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    r = Run(RUN, create=True, repo_root=tmp_path)
+    r.checkout_dir.mkdir()
+    (r.dir / "config.snapshot.json").write_text(json.dumps({"data": {"backend": _verify_cfg(tmp_path, "true")}, "sources": []}))
+    (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-real", "detail": {"project_id": "my-app-dev"}}}))
+    monkeypatch.setenv("CAC_RUN_ID", RUN)
+    def boom(*a, **k):
+        raise OSError("no shell")
+    monkeypatch.setattr(fr, "run", boom)
+    assert backend_cli.main(["verify-email", OWN]) == 1          # a failure, not a refusal
+
+
+def test_worker_wrappers_find_their_own_package_without_pythonpath(tmp_path, monkeypatch):
+    import subprocess
+    from codeandconfirm.coordinator import Coordinator
+    from codeandconfirm.runstore import Run
+    monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
+    c = Coordinator.__new__(Coordinator)
+    c.run = Run(RUN, create=True, repo_root=tmp_path)
+    b = c._bin_dir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}        # no PYTHONPATH, no CAC_RUN_ID
+    out = subprocess.run([str(b / "ccbackend"), "verify-email", OWN], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 2 and "CAC_RUN_ID is not set" in out.stderr, out.stderr
+    out = subprocess.run([str(b / "ccdevice"), "--help"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
 
 
 def test_verify_email_never_raises_when_the_command_cannot_start(tmp_path, monkeypatch):

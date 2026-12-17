@@ -126,9 +126,12 @@ command = "cd firebase/functions && APP_PROJECT_ID={project_id} APP_VERIFY_PREFI
 
 - `ccbackend` checks everything before the command runs: the email is `cac-<run-id>-…@example.test` of this
   run, the project is in `allowed_project_ids`, and the key is a service account of that project.
-- The command runs with the cleanup key in `GOOGLE_APPLICATION_CREDENTIALS`. The worker never gets the key.
-- The command's last stdout line must be `VERIFY_RESULT {"email": "…", "changed": true|false}` (or
-  `"error": "…"`). The repo's script should repeat the project and prefix checks.
+- The command runs with the cleanup key in `GOOGLE_APPLICATION_CREDENTIALS`. The key is not in the worker's task,
+  arguments or output. A trusted worker runs as the same OS user, so it could still read the key file: this is a
+  policy boundary, not isolation. Keep the key outside every repo, and use a key that reaches only the dev project.
+- The command's last stdout line must be `VERIFY_RESULT {"email": "…", "project": "my-app-dev", "changed": true|false}`
+  (or with `"error": "…"`). The email and project must match the request. The repo's script should repeat the
+  project and prefix checks.
 - Each call is logged to `artifacts/verify-email.jsonl` in the run directory. The cleanup sweep deletes the
   accounts afterwards, as for any run account.
 - The worker is told to sign the account out and back in, so the app gets a token with the verified flag.

@@ -19,7 +19,12 @@ The owner chose to let the run verify its own accounts on the development projec
   repo's `[backend.verify_email].command` with the key and reads its `VERIFY_RESULT` line.
 - New `ccbackend` command (`backend_cli.py`). The coordinator puts it in the run's `bin/` next to
   `ccdevice`. It finds the run through `CAC_RUN_ID` and uses the run's configuration snapshot.
-- The worker task says the command exists, when the repo configures it. The worker never sees the key.
+- The worker task says the command exists, when the repo configures it. The key is not in the task,
+  arguments or output. A trusted worker runs as the same OS user and could read the key file, so this is a
+  rule the worker is given, not a sandbox.
+- The `ccdevice` and `ccbackend` wrappers set `PYTHONPATH` to their own source dir. Without it, the first
+  live run (`20261217-215130-80d1ce`) loaded another installed copy: "No module named
+  codeandconfirm.backend_cli".
 - `codeandconfirm doctor` shows whether the command is set.
 
 ## Notes

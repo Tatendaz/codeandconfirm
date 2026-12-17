@@ -781,12 +781,14 @@ class Coordinator:
     def _bin_dir(self) -> Path:
         b = self.run.dir / "bin"
         b.mkdir(exist_ok=True)
-        wrapper = b / "ccdevice"
-        wrapper.write_text(f"#!/bin/bash\nexec {json.dumps(sys.executable)} -m codeandconfirm.device.cli \"$@\"\n")
-        wrapper.chmod(0o755)
-        backend = b / "ccbackend"
-        backend.write_text(f"#!/bin/bash\nexec {json.dumps(sys.executable)} -m codeandconfirm.backend_cli \"$@\"\n")
-        backend.chmod(0o755)
+        # Each wrapper names the package's own source dir: a worker's environment may drop PYTHONPATH, and the
+        # interpreter's installed copy may be another checkout (run 20261217-215130: "No module named ...backend_cli").
+        src = json.dumps(str(Path(__file__).resolve().parents[1]))
+        for name, module in (("ccdevice", "codeandconfirm.device.cli"), ("ccbackend", "codeandconfirm.backend_cli")):
+            wrapper = b / name
+            wrapper.write_text(f"#!/bin/bash\nexport PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+                               f"exec {json.dumps(sys.executable)} -m {module} \"$@\"\n")
+            wrapper.chmod(0o755)
         return b
 
     def _worker_env(self, platform: str | None, evidence_dir: Path) -> dict[str, str]:

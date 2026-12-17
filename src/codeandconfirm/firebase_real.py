@@ -31,7 +31,7 @@ Three environments, one rule:
   command       marks ONE account of this run as email-verified with the Admin SDK; `{email}` is the account
                 (already checked: `cac-<run-id>-…@example.test`). Its stdout must end with a
                 `VERIFY_RESULT {...json...}` line (keys: email, project, changed, error). It runs with the cleanup
-                credentials, so the QA worker never sees the key: the worker calls `ccbackend verify-email <email>`.
+                credentials; the worker calls `ccbackend verify-email <email>` and gets no key in its task or output.
   timeout_seconds  default 120
 
 A cleanup that fails, cannot run, or leaves accounts behind writes a durable marker under
@@ -331,8 +331,9 @@ def verify_email(cfg_backend: dict, *, checkout: Path, run_id: str, project_id: 
     """Mark one account of this run as email-verified on the allowed development project.
 
     Every check runs before the command: the email belongs to this run, the project is allow-listed, the key is a
-    service account of that project. The command itself is the repo's (it knows its Auth setup). Never raises."""
-    res: dict = {"ok": False, "email": email, "project_id": project_id, "changed": None, "error": None, "at": now_iso()}
+    service account of that project. The command itself is the repo's (it knows its Auth setup). Never raises.
+    `refused` is True when a check stopped the request before the command ran; False for a command that failed."""
+    res: dict = {"ok": False, "refused": True, "email": email, "project_id": project_id, "changed": None, "error": None, "at": now_iso()}
     try:
         res["email"] = check_verify_target(email, run_id)
     except VerifyRefused as e:
@@ -362,6 +363,7 @@ def verify_email(cfg_backend: dict, *, checkout: Path, run_id: str, project_id: 
         return res
     env = render_env(ve.get("env"), vals)
     env["GOOGLE_APPLICATION_CREDENTIALS"] = str(creds)
+    res["refused"] = False   # every check passed: from here on a problem is a failure, not a refusal
     try:
         r = run(cmd, cwd=checkout, env=env, timeout=float(ve.get("timeout_seconds") or DEFAULT_VERIFY_TIMEOUT_S),
                 log_file=log_file, record_to=record_to, label="backend-verify-email")
