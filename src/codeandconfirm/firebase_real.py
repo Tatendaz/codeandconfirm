@@ -362,8 +362,12 @@ def verify_email(cfg_backend: dict, *, checkout: Path, run_id: str, project_id: 
         return res
     env = render_env(ve.get("env"), vals)
     env["GOOGLE_APPLICATION_CREDENTIALS"] = str(creds)
-    r = run(cmd, cwd=checkout, env=env, timeout=float(ve.get("timeout_seconds") or DEFAULT_VERIFY_TIMEOUT_S),
-            log_file=log_file, record_to=record_to, label="backend-verify-email")
+    try:
+        r = run(cmd, cwd=checkout, env=env, timeout=float(ve.get("timeout_seconds") or DEFAULT_VERIFY_TIMEOUT_S),
+                log_file=log_file, record_to=record_to, label="backend-verify-email")
+    except (OSError, ValueError) as e:   # the command could not start; the account was not changed
+        res["error"] = f"verify command could not run: {type(e).__name__}: {e}"
+        return res
     res["exit_code"] = r.exit_code
     out = _parse_verify_result(r.stdout)
     if out is None:
@@ -372,6 +376,8 @@ def verify_email(cfg_backend: dict, *, checkout: Path, run_id: str, project_id: 
         res["error"] = str(out.get("error") or f"verify command exited {r.exit_code}")
     elif str(out.get("email", "")).lower() != res["email"]:
         res["error"] = f"verify command reported another account: {out.get('email')!r}"
+    elif out.get("project") != project_id:
+        res["error"] = f"verify command reported project {out.get('project')!r}, expected {project_id!r}"
     else:
         res["changed"] = out.get("changed")
         res["ok"] = True

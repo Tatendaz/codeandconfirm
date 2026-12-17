@@ -218,6 +218,8 @@ def test_verify_email_refuses_before_running_anything(tmp_path, kw, script, need
     ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"changed\\": null, \\"error\\": \\"no user\\"}"; exit 1', "no user"),
     ("exit 0", "no VERIFY_RESULT line"),
     ('echo "VERIFY_RESULT {\\"email\\": \\"other@example.test\\", \\"changed\\": true}"', "another account"),
+    ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"changed\\": true}"', "reported project None"),
+    ('echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"project\\": \\"prod\\", \\"changed\\": true}"', "reported project 'prod'"),
 ])
 def test_verify_email_failures_are_reported(tmp_path, script, needle):
     res = _verify(tmp_path, _verify_cfg(tmp_path, script))
@@ -230,7 +232,7 @@ def test_ccbackend_verifies_through_the_run_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEANDCONFIRM_HOME", str(tmp_path / "home"))
     r = Run(RUN, create=True, repo_root=tmp_path)
     r.checkout_dir.mkdir()
-    ok = 'echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"changed\\": false}"'
+    ok = 'echo "VERIFY_RESULT {\\"email\\": \\"' + OWN + '\\", \\"project\\": \\"my-app-dev\\", \\"changed\\": false}"'
     (r.dir / "config.snapshot.json").write_text(json.dumps({"data": {"backend": _verify_cfg(tmp_path, ok)}, "sources": []}))
     (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-real", "detail": {"project_id": "my-app-dev"}}}))
     monkeypatch.setenv("CAC_RUN_ID", RUN)
@@ -240,3 +242,11 @@ def test_ccbackend_verifies_through_the_run_snapshot(tmp_path, monkeypatch):
     assert [x["ok"] for x in log] == [True, False]
     (r.dir / "ctx.json").write_text(json.dumps({"backend": {"kind": "firebase-emulator"}}))
     assert backend_cli.main(["verify-email", OWN]) == 2
+
+
+def test_verify_email_never_raises_when_the_command_cannot_start(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("no shell")
+    monkeypatch.setattr(fr, "run", boom)
+    res = _verify(tmp_path, _verify_cfg(tmp_path, "true"))
+    assert not res["ok"] and "could not run: OSError: no shell" in res["error"]
