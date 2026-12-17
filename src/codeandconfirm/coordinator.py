@@ -784,6 +784,9 @@ class Coordinator:
         wrapper = b / "ccdevice"
         wrapper.write_text(f"#!/bin/bash\nexec {json.dumps(sys.executable)} -m codeandconfirm.device.cli \"$@\"\n")
         wrapper.chmod(0o755)
+        backend = b / "ccbackend"
+        backend.write_text(f"#!/bin/bash\nexec {json.dumps(sys.executable)} -m codeandconfirm.backend_cli \"$@\"\n")
+        backend.chmod(0o755)
         return b
 
     def _worker_env(self, platform: str | None, evidence_dir: Path) -> dict[str, str]:
@@ -848,6 +851,12 @@ class Coordinator:
                              f"`{bd.get('account_prefix')}`: the coordinator deletes exactly those accounts and their data afterwards. Never create, edit or "
                              f"delete anything else there, never sign in to an account you did not create in this run, and do not use admin credentials or "
                              f"the Firebase console. Backend inspection is limited to what the signed-in test account can read.")
+            if self.cfg.get("backend.verify_email.command"):
+                env_lines.append(f"- Verified email: run accounts receive no mail, so a flow that needs a verified email (an invite, a shared tree) "
+                                 f"cannot be reached by signing up alone. Run `ccbackend verify-email <email>` for an account YOU created in this run "
+                                 f"(`{bd.get('account_prefix')}…@example.test`); it refuses any other account. Then sign that account out and back "
+                                 f"in, so the app gets a token that carries the verification. This is the one admin action you may take; name each "
+                                 f"use in your summary. If it fails, report BLOCKED with its error.")
         elif backend.get("kind", "none") != "none":
             env_lines.append(f"- Backend: **{backend['kind']}** on 127.0.0.1 ports {backend.get('ports')} (Android reaches the host as 10.0.2.2). "
                              f"Log: `{backend.get('log_file')}`. This is a LOCAL emulator, not the real cloud backend; say so in your summary.")

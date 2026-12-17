@@ -60,6 +60,8 @@ as "a run happened for this SHA from a machine with the developer's token".
   Never point the QA config at production. Optional [real-development-backend runs](real-backend.md)
   require separate credentials and cleanup configuration.
 - Test accounts are synthetic (`cac-<run>-<platform>-<n>@example.test`).
+- On a real development backend with `[backend.verify_email]` set, a worker may mark its own run accounts as
+  email-verified with `ccbackend verify-email`. That is its only admin action, and it never sees the key.
 
 Worker-selected code, screenshots, and other context reach the model provider even
 when GitHub publication is disabled. Local artifact storage is not an offline or

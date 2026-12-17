@@ -113,6 +113,28 @@ A reference shape: a Node script on the Firebase Admin SDK that pages through Au
 email starts with the prefix, deletes each user's owned documents (and their Storage prefix), their profile and index
 documents, and finally the Auth user; `APP_SWEEP_PREFIX`, `APP_SWEEP_STRICT=1` and `APP_SWEEP_DRY_RUN=1` switch its behaviour.
 
+## Verified email (`[backend.verify_email]`, optional)
+
+Run accounts use `@example.test`, which receives no mail. If the app gates a flow on a verified email (an
+invite, a shared document), a worker can sign up but never reach that flow, and the run ends BLOCKED. With
+this section set, the worker may run `ccbackend verify-email <email>` for an account it created in this run.
+
+```toml
+[backend.verify_email]
+command = "cd firebase/functions && APP_PROJECT_ID={project_id} APP_VERIFY_PREFIX={account_prefix} node scripts/verify-test-email.js {email}"
+```
+
+- `ccbackend` checks everything before the command runs: the email is `cac-<run-id>-…@example.test` of this
+  run, the project is in `allowed_project_ids`, and the key is a service account of that project.
+- The command runs with the cleanup key in `GOOGLE_APPLICATION_CREDENTIALS`. The worker never gets the key.
+- The command's last stdout line must be `VERIFY_RESULT {"email": "…", "changed": true|false}` (or
+  `"error": "…"`). The repo's script should repeat the project and prefix checks.
+- Each call is logged to `artifacts/verify-email.jsonl` in the run directory. The cleanup sweep deletes the
+  accounts afterwards, as for any run account.
+- The worker is told to sign the account out and back in, so the app gets a token with the verified flag.
+
+Placeholders: `{email}` (shell-quoted), `{project_id}`, `{account_prefix}`, `{credentials}`, `{run_id}`.
+
 ## Costs and etiquette
 
 Real projects meter reads, writes, Auth operations and Storage. A run creates a handful of accounts and a

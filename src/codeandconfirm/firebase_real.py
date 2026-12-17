@@ -27,6 +27,13 @@ Three environments, one rule:
   credentials   MACHINE-LOCAL path (outside the repo) to a service-account key for the allowed project only;
                 exported as GOOGLE_APPLICATION_CREDENTIALS. Keys of any other project are refused.
 
+`[backend.verify_email]` (optional):
+  command       marks ONE account of this run as email-verified with the Admin SDK; `{email}` is the account
+                (already checked: `cac-<run-id>-…@example.test`). Its stdout must end with a
+                `VERIFY_RESULT {...json...}` line (keys: email, project, changed, error). It runs with the cleanup
+                credentials, so the QA worker never sees the key: the worker calls `ccbackend verify-email <email>`.
+  timeout_seconds  default 120
+
 A cleanup that fails, cannot run, or leaves accounts behind writes a durable marker under
 $CODEANDCONFIRM_HOME/needs-cleanup/<run-id>.json, is flagged at the top of the report and in
 `codeandconfirm status`, and can be retried with `codeandconfirm cleanup <run-id>`.
@@ -36,6 +43,8 @@ from __future__ import annotations
 
 import json
 import plistlib
+import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -280,6 +289,92 @@ def _finish_cleanup(res: dict, run_id: str, log) -> dict:
         mark_needs_cleanup(run_id, res)
         log(f"NEEDS CLEANUP: real project {res['project_id']} may still hold accounts {res['account_prefix']}* — {res['error']} "
             f"(retry: codeandconfirm cleanup {run_id})")
+    return res
+
+
+# --- verify one run account's email -----------------------------------------------------------
+
+RUN_EMAIL_DOMAIN = "example.test"
+_RUN_EMAIL_LOCAL = re.compile(r"^[a-z0-9._+-]*$")
+DEFAULT_VERIFY_TIMEOUT_S = 120
+
+
+class VerifyRefused(ValueError):
+    """The request names an account or project that `verify_email` may not touch."""
+
+
+def check_verify_target(email: str, run_id: str) -> str:
+    """The normalised email if it is an account of this run (`cac-<run-id>-…@example.test`), else VerifyRefused.
+    Synthetic accounts only: nobody can read their mail, so a flow that needs a verified email has no other way."""
+    e = str(email or "").strip().lower()
+    prefix = account_prefix(run_id)
+    local, at, domain = e.rpartition("@")
+    if not at or domain != RUN_EMAIL_DOMAIN or not local.startswith(prefix) or not _RUN_EMAIL_LOCAL.match(local[len(prefix):]):
+        raise VerifyRefused(f"refusing {email!r}: only accounts of this run, {prefix}<anything>@{RUN_EMAIL_DOMAIN}")
+    return e
+
+
+def _parse_verify_result(stdout: str) -> dict | None:
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("VERIFY_RESULT "):
+            try:
+                d = json.loads(line[len("VERIFY_RESULT "):])
+                return d if isinstance(d, dict) else None
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+def verify_email(cfg_backend: dict, *, checkout: Path, run_id: str, project_id: str, email: str, log_file: Path,
+                 record_to: Path | None = None) -> dict:
+    """Mark one account of this run as email-verified on the allowed development project.
+
+    Every check runs before the command: the email belongs to this run, the project is allow-listed, the key is a
+    service account of that project. The command itself is the repo's (it knows its Auth setup). Never raises."""
+    res: dict = {"ok": False, "email": email, "project_id": project_id, "changed": None, "error": None, "at": now_iso()}
+    try:
+        res["email"] = check_verify_target(email, run_id)
+    except VerifyRefused as e:
+        res["error"] = str(e)
+        return res
+    allowed = list(cfg_backend.get("allowed_project_ids") or [])
+    if not project_id or project_id not in allowed:
+        res["error"] = f"refusing project {project_id!r}: not in backend.allowed_project_ids {allowed}"
+        return res
+    ve = dict(cfg_backend.get("verify_email") or {})
+    if not ve.get("command"):
+        res["error"] = "backend.verify_email.command is not configured for this repo"
+        return res
+    creds, why = check_credentials((cfg_backend.get("cleanup") or {}).get("credentials"), project_id)
+    if creds is None:
+        res["error"] = why
+        return res
+    if not checkout.exists():
+        res["error"] = f"checkout {checkout} does not exist"
+        return res
+    vals = {"email": shlex.quote(res["email"]), "project_id": project_id, "account_prefix": account_prefix(run_id),
+            "credentials": str(creds), "run_id": run_id}
+    try:
+        cmd = render(str(ve["command"]), vals)
+    except KeyError as e:
+        res["error"] = f"verify_email command has an unknown placeholder: {e}"
+        return res
+    env = render_env(ve.get("env"), vals)
+    env["GOOGLE_APPLICATION_CREDENTIALS"] = str(creds)
+    r = run(cmd, cwd=checkout, env=env, timeout=float(ve.get("timeout_seconds") or DEFAULT_VERIFY_TIMEOUT_S),
+            log_file=log_file, record_to=record_to, label="backend-verify-email")
+    res["exit_code"] = r.exit_code
+    out = _parse_verify_result(r.stdout)
+    if out is None:
+        res["error"] = f"verify command exited {r.exit_code}{' (timeout)' if r.timed_out else ''} with no VERIFY_RESULT line; see {log_file}"
+    elif not r.ok or out.get("error"):
+        res["error"] = str(out.get("error") or f"verify command exited {r.exit_code}")
+    elif str(out.get("email", "")).lower() != res["email"]:
+        res["error"] = f"verify command reported another account: {out.get('email')!r}"
+    else:
+        res["changed"] = out.get("changed")
+        res["ok"] = True
     return res
 
 
